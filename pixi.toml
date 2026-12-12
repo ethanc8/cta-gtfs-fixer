@@ -1,0 +1,28 @@
+[workspace]
+name = "cta-gtfs-fixer"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+rust = ">=1.85"
+make = "*"
+python = "3.12.*"
+protobuf = "*"
+zip = "*"
+unzip = "*"
+curl = "*"
+pkg-config = "*"
+compilers = "*"
+
+[tasks]
+fetch = "bash scripts/fetch.sh"
+build = "cargo build --release"
+test = "cargo test"
+test-real = "cargo test --release --test real_feed -- --ignored --nocapture"
+lint = "cargo fmt --check && cargo clippy --all-targets -- -D warnings"
+fix = { cmd = "cargo run --release -- fix-gtfs --in data/google_transit.zip --out data/fixed.zip --manifest data/manifest.json", depends-on = ["fetch"] }
+check = "cargo run --release -- check --fixed data/fixed.zip --manifest data/manifest.json"
+serve = "cargo run --release -- serve --gtfs data/google_transit.zip"
+
+[activation.env]
+CARGO_HOME = "$PIXI_PROJECT_ROOT/.cargo-home"

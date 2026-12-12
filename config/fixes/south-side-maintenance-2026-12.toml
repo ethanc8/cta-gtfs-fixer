@@ -1,0 +1,105 @@
+# Fix 01: south-side maintenance. See docs/llm-specs/01-south-side-maintenance-2026-12.md
+window_start = "2026-12-12T04:00:00-06:00"
+window_end   = "2026-12-14T02:00:00-06:00"
+timezone     = "America/Chicago"
+agency_id    = "50066"
+# A trip is transformed when its first stop_time at one of these stops falls in the window.
+reference_stops = ["30080", "30081"]
+
+[orange]
+route_id = "Org"
+in_halsted  = "30215"
+out_halsted = "30216"
+# Platforms no Orange trip may use inside the window (checked by `check`).
+forbidden = ["30080", "30081", "30166", "30031", "30007", "30141", "30074", "30384", "30132"]
+
+[green]
+route_id = "G"
+sb_roosevelt = "30081"
+nb_roosevelt = "30080"
+harlem_sb  = "30003"
+harlem_nb  = "30004"
+clinton_in  = "30221"   # eastbound into the Loop; the Loop leg starts here
+clinton_out = "30222"
+south_sb_start = "30214"   # 35th-Bronzeville-IIT, southbound platform
+south_nb_end   = "30213"   # 35th-Bronzeville-IIT, northbound platform
+library_stop   = "30165"   # Brown's Library platform, used by the new Loop leg
+forbidden = ["30080", "30081", "30381", "30382"]
+# Minimum turnaround when chaining fixed trips into blocks.
+layover_minutes = 4
+
+# Green Loop leg, counterclockwise on Brown's platforms. Minutes after departing Clinton (30221),
+# from Pink's Loop leg reversed. Edit here if the timing changes.
+[[loop_timing]]
+stop = "30142"   # Washington/Wells
+minutes = 3.0
+[[loop_timing]]
+stop = "30008"   # Quincy
+minutes = 4.5
+[[loop_timing]]
+stop = "30030"   # LaSalle/Van Buren
+minutes = 6.0
+[[loop_timing]]
+stop = "30165"   # Harold Washington Library
+minutes = 6.5
+[[loop_timing]]
+stop = "30131"   # Adams/Wabash
+minutes = 8.5
+[[loop_timing]]
+stop = "30383"   # Washington/Wabash
+minutes = 9.5
+[[loop_timing]]
+stop = "30075"   # Clark/Lake
+minutes = 12.0
+[[loop_timing]]
+stop = "30222"   # Clinton, westbound
+minutes = 14.5
+
+[shuttle]
+bus_wait_minutes = 2            # bus leaves this long after the train arrives
+connection_margin_minutes = 2   # Orange Library->Halsted bus arrives this long before the outbound train leaves Halsted
+
+# Bus stops. lat/lon default to the parent station's; set them once the real locations are known.
+# The Library has separate Orange and Green bus stops; other stations share one.
+[shuttle.stops.org_library]
+id = "SHUTTLE-ORG-LIB"
+name = "Harold Washington Library (Orange Shuttle Bus)"
+parent = "40850"
+[shuttle.stops.g_library]
+id = "SHUTTLE-G-LIB"
+name = "Harold Washington Library (Green Shuttle Bus)"
+parent = "40850"
+[shuttle.stops.roosevelt]
+id = "SHUTTLE-41400"
+name = "Roosevelt (Shuttle Bus)"
+parent = "41400"
+[shuttle.stops.halsted]
+id = "SHUTTLE-41130"
+name = "Halsted-Orange (Shuttle Bus)"
+parent = "41130"
+[shuttle.stops.cermak]
+id = "SHUTTLE-41690"
+name = "Cermak-McCormick Place (Shuttle Bus)"
+parent = "41690"
+[shuttle.stops.bronzeville]
+id = "SHUTTLE-41120"
+name = "35th-Bronzeville-IIT (Shuttle Bus)"
+parent = "41120"
+
+# Stops are listed Library-end first. offsets = minutes from the first stop (edit when real run times are known).
+[shuttle.orange]
+route_id = "OrgShuttle"
+short_name = "Org Shuttle"
+long_name = "Orange Line Shuttle Bus"
+color = "F9461C"
+text_color = "FFFFFF"
+stops = ["org_library", "roosevelt", "halsted"]
+offsets = [0.0, 4.0, 15.0]
+[shuttle.green]
+route_id = "GShuttle"
+short_name = "G Shuttle"
+long_name = "Green Line Shuttle Bus"
+color = "009B3A"
+text_color = "FFFFFF"
+stops = ["g_library", "roosevelt", "cermak", "bronzeville"]
+offsets = [0.0, 2.0, 5.0, 10.0]

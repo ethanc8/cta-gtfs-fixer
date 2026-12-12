@@ -1,1 +1,5 @@
 secrets/
+/target/
+/data/
+/.cargo-home/
+/.pixi/

@@ -1,0 +1,4 @@
+# Fixes run in this order. Remove an id (or pass --no-fix) to disable it.
+enabled = ["south-side-maintenance-2026-12"]
+# Fail on violated assumptions (true) or skip the offending fix with a warning (false).
+strict = true
