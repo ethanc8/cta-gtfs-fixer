@@ -302,3 +302,49 @@ fn a_run_keeps_its_fixed_trip_when_cta_changes_the_trip_and_vehicle_id() {
         Some("910")
     );
 }
+
+fn tracker(dest: &str) -> serde_json::Value {
+    // Official ttpositions shape; a single train is a bare object, not an array.
+    serde_json::json!({"ctatt":{"route":[{"@name":"g","train":{"rn":"604","destNm":dest}}]}})
+}
+
+#[test]
+fn train_tracker_destination_breaks_a_branch_tie() {
+    // Only the shared 35th stop is predicted: the stops cannot tell Ashland/63rd from Cottage Grove.
+    let ups = [("30214", secs(4, 57))];
+    let run = |hint: serde_json::Value| {
+        let f = fix_gtfs(common::mini_feed_two_branches(), &Config::embedded()).unwrap();
+        let mut fx = RtFixer::new(RtContext::from_manifest(&f.manifest));
+        fx.set_train_tracker(&hint);
+        let mut e = tu("gsb1", "604", &ups, "20261212");
+        e.trip_update
+            .as_mut()
+            .unwrap()
+            .vehicle
+            .as_mut()
+            .unwrap()
+            .label = Some("Green Line #604".into());
+        fx.process(msg(vec![e]))
+    };
+    assert_eq!(trip_of(&run(tracker("Cottage Grove")).entity[0]), "gsb2~S");
+    assert_eq!(trip_of(&run(tracker("Ashland/63rd")).entity[0]), "gsb1~S");
+    // The public tmTrains shape works too.
+    let tm = serde_json::json!({"dataObject":[{"Markers":[{"RunNumber":"604","DestName":"Cottage Grove"}]}]});
+    assert_eq!(trip_of(&run(tm).entity[0]), "gsb2~S");
+    // A destination that matches nothing is ignored rather than dropping the train.
+    assert_eq!(run(tracker("Nowhere")).entity.len(), 1);
+}
+
+#[test]
+fn cancel_notices_pass_through_unless_they_name_a_replaced_trip() {
+    let mut f = fixer();
+    let cancel = |trip: &str| {
+        let mut e = tu(trip, "x", &[], "20261212");
+        e.trip_update.as_mut().unwrap().trip.schedule_relationship = Some(3);
+        e.trip_update.as_mut().unwrap().vehicle = None;
+        e
+    };
+    let out = f.process(msg(vec![cancel("not-ours"), cancel("gsb1")]));
+    assert_eq!(out.entity.len(), 1);
+    assert_eq!(trip_of(&out.entity[0]), "not-ours");
+}

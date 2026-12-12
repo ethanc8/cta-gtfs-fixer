@@ -70,6 +70,8 @@ pub struct RtFixer {
     assign: HashMap<String, (String, String)>,
     pub stats: RtStats,
     pub log_assignments: bool,
+    /// Train Tracker destination per run number ("604" -> "Cottage Grove"), used to break branch ties.
+    hints: HashMap<String, String>,
 }
 
 /// Stateless convenience wrapper.
@@ -84,6 +86,45 @@ impl RtFixer {
             assign: HashMap::new(),
             stats: RtStats::default(),
             log_assignments: false,
+            hints: HashMap::new(),
+        }
+    }
+
+    /// Feed in a Train Tracker response: either the official `ttpositions.aspx?outputType=JSON`
+    /// (`ctatt.route[].train[]` with `rn`/`destNm`) or the public map endpoint `tmTrains.aspx`
+    /// (`dataObject[].Markers[]` with `RunNumber`/`DestName`). Hints are per run number, newest wins;
+    /// a destination of "See train" carries no information.
+    pub fn set_train_tracker(&mut self, v: &serde_json::Value) {
+        let mut put = |rn: Option<&str>, dest: Option<&str>| {
+            let Some(rn) = rn.map(str::trim).filter(|r| !r.is_empty()) else {
+                return;
+            };
+            match dest.map(str::trim) {
+                Some(d) if !d.is_empty() && d != "See train" => {
+                    self.hints.insert(rn.to_string(), d.to_string());
+                }
+                _ => {
+                    self.hints.remove(rn);
+                }
+            }
+        };
+        for line in v["dataObject"].as_array().into_iter().flatten() {
+            for m in line["Markers"].as_array().into_iter().flatten() {
+                put(m["RunNumber"].as_str(), m["DestName"].as_str());
+            }
+        }
+        // ttpositions: `route` and `train` are an array or, with one element, a bare object.
+        let each = |x: &serde_json::Value| -> Vec<serde_json::Value> {
+            match x {
+                serde_json::Value::Array(a) => a.clone(),
+                serde_json::Value::Object(_) => vec![x.clone()],
+                _ => vec![],
+            }
+        };
+        for r in each(&v["ctatt"]["route"]) {
+            for t in each(&r["train"]) {
+                put(t["rn"].as_str(), t["destNm"].as_str());
+            }
         }
     }
 
@@ -163,6 +204,7 @@ impl RtFixer {
         route: &str,
         ups: &[StopTimeUpdate],
         sticky: Option<&str>,
+        dest: Option<&str>,
     ) -> Vec<(FixedTrip, bool, f64)> {
         const GOOD: f64 = 6.0 * 60.0;
         const OK: f64 = 10.0 * 60.0;
@@ -199,6 +241,18 @@ impl RtFixer {
                         out.push((f.clone(), true, m));
                     }
                 }
+            }
+        }
+        // Train Tracker knows where the train is going. Where a branch cannot be told from the stops
+        // (shared Garfield..35th), drop candidates for the other destination, unless that leaves none.
+        if let Some(d) = dest.filter(|_| route == "G") {
+            let keep: Vec<_> = out
+                .iter()
+                .filter(|c| c.0.dest.is_empty() || c.0.dest.eq_ignore_ascii_case(d))
+                .cloned()
+                .collect();
+            if !keep.is_empty() {
+                out = keep;
             }
         }
         out.sort_by(|a, b| {
@@ -241,6 +295,17 @@ impl RtFixer {
                 .rail_active
                 .get(&tid)
                 .is_some_and(|d| d.contains(&date));
+            // CTA's cancel notices (no stops, no vehicle): keep them unless they name a trip we replaced,
+            // which no longer runs on that date.
+            if tu.trip.schedule_relationship == Some(3) {
+                if known.is_some() {
+                    keep[ei] = false;
+                    self.stats.dropped += 1;
+                } else {
+                    self.stats.passthrough += 1;
+                }
+                continue;
+            }
             if known.is_none() && (!relevant || scheduled_ok) {
                 self.stats.passthrough += 1;
                 continue;
@@ -263,12 +328,20 @@ impl RtFixer {
                 .as_ref()
                 .and_then(|ks| ks.iter().find_map(|k| self.assign.get(k)))
                 .map(|a| a.1.clone());
+            let dest = tu
+                .vehicle
+                .as_ref()
+                .and_then(|v| v.label.as_deref())
+                .and_then(|l| l.rsplit('#').next())
+                .and_then(|rn| self.hints.get(rn.trim()))
+                .map(String::as_str);
             let cands = self.candidates(
                 &tm.fixed,
                 &date,
                 &route,
                 &tu.stop_time_update,
                 sticky.as_deref(),
+                dest,
             );
             pending.insert(
                 ei,

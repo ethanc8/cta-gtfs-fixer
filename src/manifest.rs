@@ -12,6 +12,9 @@ pub struct FixedTrip {
     pub role: String,
     pub route_id: String,
     pub direction_id: Option<u32>,
+    /// Headsign shown at the last stop (the destination), e.g. "Cottage Grove".
+    #[serde(default)]
+    pub dest: String,
     pub stops: Vec<SchedStop>,
 }
 

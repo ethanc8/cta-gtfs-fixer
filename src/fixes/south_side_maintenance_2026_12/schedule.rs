@@ -899,6 +899,10 @@ fn commit(
                     role: n.role.into(),
                     route_id: n.route.clone(),
                     direction_id: n.direction_id.parse().ok(),
+                    dest: cols
+                        .head
+                        .and_then(|h| n.rows.last().map(|r| r[h].clone()))
+                        .unwrap_or_default(),
                     stops: cols.sched(&n.rows)?,
                 })
             })

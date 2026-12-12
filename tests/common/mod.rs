@@ -85,9 +85,33 @@ pub fn trips() -> Vec<TripSpec> {
 }
 
 pub fn mini_feed() -> Feed {
+    build(trips())
+}
+
+/// Adds a Cottage Grove SB trip identical to gsb1 except for its terminus, so only the destination tells them apart.
+pub fn mini_feed_two_branches() -> Feed {
+    let mut t = trips();
+    t.push((
+        "gsb2",
+        "G",
+        "0",
+        vec![
+            ("30003", "04:10:00"),
+            ("30221", "04:30:00"),
+            ("30074", "04:32:00"),
+            ("30081", "04:50:00"),
+            ("30382", "04:53:00"),
+            ("30214", "04:57:00"),
+            ("30139", "05:10:00"),
+        ],
+    ));
+    build(t)
+}
+
+fn build(trips_in: Vec<TripSpec>) -> Feed {
     let mut tb = BTreeMap::new();
     let mut tr = vec![];
-    for (id, route, dir, _) in trips() {
+    for (id, route, dir, _) in trips_in.clone() {
         tr.push(vec![
             route.to_string(),
             "SAT".into(),
@@ -149,7 +173,7 @@ pub fn mini_feed() -> Feed {
     );
     let mut stops: Vec<Vec<String>> = vec![];
     let mut seen = std::collections::BTreeSet::new();
-    for (_, _, _, st) in trips() {
+    for (_, _, _, st) in trips_in.clone() {
         for (s, _) in st {
             if seen.insert(s) {
                 // parent = stop with the last digit pair collapsed: pair platforms by hand below
@@ -197,7 +221,7 @@ pub fn mini_feed() -> Feed {
     }
     tb.insert("stops.txt".into(), Table { headers: "stop_id,stop_code,stop_name,stop_desc,stop_lat,stop_lon,location_type,parent_station,wheelchair_boarding".split(',').map(String::from).collect(), rows: stops });
     let mut rows = vec![];
-    for (id, _, _, st) in trips() {
+    for (id, _, _, st) in trips_in.clone() {
         for (i, (s, tm)) in st.iter().enumerate() {
             rows.push(vec![
                 id.to_string(),
@@ -205,7 +229,12 @@ pub fn mini_feed() -> Feed {
                 tm.to_string(),
                 s.to_string(),
                 (i + 1).to_string(),
-                "".into(),
+                // CTA gives southbound Green trips the branch as headsign.
+                match st.last().map(|x| x.0) {
+                    Some("30057") => "Ashland/63rd".to_string(),
+                    Some("30139") => "Cottage Grove".to_string(),
+                    _ => String::new(),
+                },
                 "0".into(),
                 "100".into(),
             ]);
@@ -225,6 +254,7 @@ pub fn parent(s: &str) -> &'static str {
         "30213" | "30214" => "41120",
         "30215" | "30216" => "41130",
         "30056" | "30057" => "40290",
+        "30139" | "30140" => "40720",
         "30003" | "30004" => "40020",
         _ => "",
     }

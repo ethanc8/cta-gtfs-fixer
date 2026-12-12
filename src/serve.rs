@@ -9,12 +9,12 @@ use tokio::sync::RwLock;
 const BASE: &str = "https://transitdata.transitchicago.com/GtfsRealtime";
 const FEEDS: [&str; 3] = ["TripUpdates", "VehiclePositions", "ServiceAlerts"];
 
-/// Read the first password from the key file without logging it.
-fn read_key(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+/// Read the first password from a Catenary-format key file without logging it.
+pub fn read_key(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(path)?;
     let v: ron::Value = ron::from_str(&text)?;
     let s = format!("{v:?}");
-    // Find the first quoted string inside `passwords` robustly: the key is a 32+ char hex token.
+    // The key is a long hex token; the other quoted strings in the file are emails.
     s.split('"')
         .find(|t| t.len() >= 20 && t.chars().all(|c| c.is_ascii_hexdigit()))
         .map(str::to_string)
@@ -25,15 +25,38 @@ pub async fn run(
     ctx: RtContext,
     bind: &str,
     key_file: &Path,
+    tt_key_file: &Path,
     poll_secs: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let key = read_key(key_file)?;
+    // Official Train Tracker API if its key file exists; otherwise the public map endpoint.
+    let tt_key = read_key(tt_key_file).ok();
+    if tt_key.is_none() {
+        tracing::warn!(
+            "no Train Tracker key at {}; using the public tmTrains endpoint",
+            tt_key_file.display()
+        );
+    }
     let state: Arc<RwLock<HashMap<&'static str, Vec<u8>>>> = Arc::default();
     let st = state.clone();
     tokio::spawn(async move {
         let client = reqwest::Client::new();
         let mut fixer = RtFixer::new(ctx);
         loop {
+            // Train Tracker gives each train's destination, which tells the Green branches apart.
+            let reqs: Vec<reqwest::RequestBuilder> = match &tt_key {
+                Some(k) => vec![client.get("https://www.transitchicago.com/api/1.0/ttpositions.aspx").query(&[("key", k.as_str()), ("rt", "G,Org"), ("outputType", "JSON")])],
+                None => ["G", "Org"].iter().map(|l| client.get("https://www.transitchicago.com/traintracker/PredictionMap/tmTrains.aspx").query(&[("line", *l), ("MaxPredictions", "1")])).collect(),
+            };
+            for req in reqs {
+                match req.send().await {
+                    Ok(r) => match r.json::<serde_json::Value>().await {
+                        Ok(v) => fixer.set_train_tracker(&v),
+                        Err(e) => tracing::warn!("train tracker: {}", e.without_url()),
+                    },
+                    Err(e) => tracing::warn!("train tracker: {}", e.without_url()),
+                }
+            }
             for name in FEEDS {
                 let url = format!("{BASE}/{name}.pb");
                 match client

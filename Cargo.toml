@@ -18,7 +18,7 @@ clap = { optional = true, version = "4", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { optional = true, version = "0.3", features = ["env-filter"] }
-reqwest = { optional = true, version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
+reqwest = { optional = true, version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
 tokio = { optional = true, version = "1", features = ["full"] }
 axum = { version = "0.8", optional = true }
 

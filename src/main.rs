@@ -37,6 +37,9 @@ enum Cmd {
         pbs: Vec<PathBuf>,
         #[arg(long)]
         out_dir: PathBuf,
+        /// Train Tracker tmTrains.aspx JSON responses (destinations break branch ties).
+        #[arg(long = "tt")]
+        train_tracker: Vec<PathBuf>,
     },
     /// Check the invariants of a fixed feed.
     Check {
@@ -53,6 +56,9 @@ enum Cmd {
         bind: String,
         #[arg(long, default_value = "secrets/gtfs-rt-key.ron")]
         key_file: PathBuf,
+        /// Official Train Tracker API key (falls back to the public map endpoint without it).
+        #[arg(long, default_value = "secrets/traintracker-key.ron")]
+        tt_key_file: PathBuf,
         #[arg(long, default_value_t = 15)]
         poll_secs: u64,
     },
@@ -99,12 +105,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             manifest,
             pbs,
             out_dir,
+            train_tracker,
         } => {
             let ctx = RtContext::from_manifest(&serde_json::from_slice::<Manifest>(
                 &std::fs::read(manifest)?,
             )?);
             let mut fixer = RtFixer::new(ctx);
             fixer.log_assignments = true;
+            for t in &train_tracker {
+                fixer.set_train_tracker(&serde_json::from_slice(&std::fs::read(t)?)?);
+            }
             std::fs::create_dir_all(&out_dir)?;
             // Trip updates first so vehicle positions reuse their assignments.
             let mut pbs = pbs;
@@ -133,12 +143,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             manifest,
             bind,
             key_file,
+            tt_key_file,
             poll_secs,
         } => {
             let ctx = RtContext::from_manifest(&serde_json::from_slice::<Manifest>(
                 &std::fs::read(manifest)?,
             )?);
-            cta_gtfs_fixer::serve::run(ctx, &bind, &key_file, poll_secs).await?;
+            cta_gtfs_fixer::serve::run(ctx, &bind, &key_file, &tt_key_file, poll_secs).await?;
         }
     }
     Ok(())
