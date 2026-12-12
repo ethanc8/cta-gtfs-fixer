@@ -77,6 +77,25 @@ impl Cols {
                 r[d] = String::new();
             }
         }
+        // CTA leaves stop_headsign blank on the last stops of some trips; fill from the neighbours.
+        if let Some(h) = self.head {
+            let mut last = String::new();
+            for r in rows.iter_mut() {
+                if r[h].is_empty() {
+                    r[h] = last.clone();
+                } else {
+                    last = r[h].clone();
+                }
+            }
+            let mut next = String::new();
+            for r in rows.iter_mut().rev() {
+                if r[h].is_empty() {
+                    r[h] = next.clone();
+                } else {
+                    next = r[h].clone();
+                }
+            }
+        }
     }
     fn set_head(&self, rows: &mut [Vec<String>], head: &str) {
         if let Some(h) = self.head {
@@ -848,8 +867,15 @@ fn commit(
             &c.shuttle.green
         };
         let last = &c.shuttle.stops[&run.last().unwrap().0];
+        // Headsign = the destination, without the "(Shuttle Bus)" qualifier of the stop name.
+        let head = last
+            .name
+            .split(" (")
+            .next()
+            .unwrap_or(&last.name)
+            .to_string();
         for (i, (key, t)) in run.iter().enumerate() {
-            let mut r = cols.blank(tid, &c.shuttle.stops[key].id, *t, &last.name);
+            let mut r = cols.blank(tid, &c.shuttle.stops[key].id, *t, &head);
             r[cols.seq] = (i + 1).to_string();
             feed.extra_stop_times.push(r);
         }

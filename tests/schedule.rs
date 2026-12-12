@@ -123,3 +123,41 @@ fn skips_when_window_has_no_service() {
     let f = fix_gtfs(common::mini_feed(), &cfg).unwrap();
     assert!(f.report.applied.is_empty());
 }
+
+#[test]
+fn headsigns_are_filled_and_name_the_destination() {
+    let mut f = fixed();
+    let heads = |f: &mut cta_gtfs_fixer::FixedFeed, id: &str| {
+        let set: HashSet<String> = [id.to_string()].into();
+        f.feed
+            .all_stop_times_for(&set)
+            .unwrap()
+            .remove(id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r[5].clone())
+            .collect::<Vec<_>>()
+    };
+    // The fixture has blank source headsigns (like CTA on some last stops): no new trip with a headsign set may end up blank.
+    for id in [
+        "gsb1~N",
+        "gnb1~S",
+        "org1~in",
+        "org1~out",
+        "shuttle~org~in~org1~in",
+        "shuttle~g~out~gsb1~N",
+    ] {
+        assert!(heads(&mut f, id).iter().all(|h| !h.is_empty()), "{id}");
+    }
+    assert_eq!(heads(&mut f, "org1~in").last().unwrap(), "Halsted");
+    assert_eq!(heads(&mut f, "org1~out")[0], "Midway");
+    assert_eq!(heads(&mut f, "gnb1~S")[0], "35th-Bronzeville-IIT");
+    assert_eq!(
+        heads(&mut f, "shuttle~org~in~org1~in")[0],
+        "Harold Washington Library"
+    );
+    assert_eq!(
+        heads(&mut f, "shuttle~g~out~gsb1~N")[0],
+        "35th-Bronzeville-IIT"
+    );
+}
