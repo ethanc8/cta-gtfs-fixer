@@ -76,7 +76,9 @@ pub struct ShuttleStop {
     pub name: String,
     #[serde(default)]
     pub parent: String,
+    #[serde(default, deserialize_with = "num_or_str")]
     pub lat: Option<f64>,
+    #[serde(default, deserialize_with = "num_or_str")]
     pub lon: Option<f64>,
 }
 #[derive(Clone, Debug, Deserialize)]
@@ -119,5 +121,22 @@ impl Config {
     }
     pub fn is_enabled(&self, id: &str) -> bool {
         self.general.enabled.iter().any(|e| e == id)
+    }
+}
+
+/// Accept `41.87` or `"41.87"` (people write coordinates both ways).
+fn num_or_str<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum V {
+        N(f64),
+        S(String),
+    }
+    match Option::<V>::deserialize(d)? {
+        None => Ok(None),
+        Some(V::N(n)) => Ok(Some(n)),
+        Some(V::S(t)) => t.trim().parse().map(Some).map_err(serde::de::Error::custom),
     }
 }

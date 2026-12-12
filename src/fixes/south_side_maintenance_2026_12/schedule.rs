@@ -102,6 +102,7 @@ struct Orig {
     service: String,
     rows: Vec<Vec<String>>,
     affected: Vec<Date>,
+    active: Vec<Date>,
 }
 
 struct NewTrip {
@@ -244,12 +245,18 @@ fn plan(
                 }
             }
         }
+        let active = cand
+            .iter()
+            .copied()
+            .filter(|&d| cal.active(&svc, d))
+            .collect();
         originals.push(Orig {
             trip_id: tid,
             row,
             service: svc,
             rows,
             affected,
+            active,
         });
     }
     // Service groups.
@@ -898,6 +905,12 @@ fn commit(
         });
     }
     fm.services = plan.services.clone();
+    for o in &plan.originals {
+        fm.rail_active.insert(
+            o.trip_id.clone(),
+            o.active.iter().map(|d| fmt_date(*d)).collect(),
+        );
+    }
     report.count("trips_replaced", fm.trips.len());
     report.count("fixed_trips", plan.news.len());
     report.count("shuttle_trips", plan.shuttle_trips.len());

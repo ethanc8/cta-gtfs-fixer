@@ -12,4 +12,5 @@ pub use fixes::{FixedFeed, fix_gtfs};
 pub use gtfs::Feed;
 pub use manifest::Manifest;
 pub use rt::{RtContext, RtFixer, fix_gtfs_rt};
+#[cfg(feature = "serve")]
 pub mod serve;

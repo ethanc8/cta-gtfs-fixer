@@ -13,6 +13,10 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone)]
 pub struct RtContext {
     trips: HashMap<String, TripMap>,
+    /// (service date, route) -> every fixed trip running then.
+    by_date_route: HashMap<(String, String), Vec<FixedTrip>>,
+    fixed_by_id: HashMap<String, FixedTrip>,
+    rail_active: HashMap<String, Vec<String>>,
     parents: HashMap<String, String>,
     tz: TimeZone,
 }
@@ -20,13 +24,29 @@ pub struct RtContext {
 impl RtContext {
     pub fn from_manifest(m: &Manifest) -> RtContext {
         let mut trips = HashMap::new();
+        let mut by_date_route: HashMap<(String, String), Vec<FixedTrip>> = HashMap::new();
+        let mut fixed_by_id = HashMap::new();
+        let mut rail_active = HashMap::new();
         for f in m.fixes.values() {
             for t in &f.trips {
                 trips.insert(t.original_trip_id.clone(), t.clone());
+                for ft in &t.fixed {
+                    fixed_by_id.insert(ft.trip_id.clone(), ft.clone());
+                    for d in &t.dates {
+                        by_date_route
+                            .entry((d.clone(), ft.route_id.clone()))
+                            .or_default()
+                            .push(ft.clone());
+                    }
+                }
             }
+            rail_active.extend(f.rail_active.clone());
         }
         RtContext {
             trips,
+            by_date_route,
+            fixed_by_id,
+            rail_active,
             parents: m.stop_parents.clone().into_iter().collect(),
             tz: TimeZone::get("America/Chicago").expect("tz"),
         }
@@ -40,7 +60,7 @@ impl RtContext {
 pub struct RtStats {
     pub passthrough: usize,
     pub matched: usize,
-    pub rematched_against_cta_id: usize,
+    pub rematched_by_time: usize,
     pub dropped: usize,
 }
 
@@ -110,79 +130,211 @@ impl RtFixer {
         None
     }
 
+    /// (hits, mean |predicted - scheduled| in seconds) over the updates whose stop is on `f`.
+    fn fit(&self, f: &FixedTrip, date: &str, ups: &[StopTimeUpdate]) -> Option<(usize, f64)> {
+        let d = parse_date(date).ok()?;
+        let (mut n, mut sum) = (0usize, 0f64);
+        for u in ups {
+            let (Some(s), Some(t)) = (
+                u.stop_id.as_deref(),
+                u.arrival
+                    .as_ref()
+                    .and_then(|a| a.time)
+                    .or_else(|| u.departure.as_ref().and_then(|a| a.time)),
+            ) else {
+                continue;
+            };
+            if let Some(st) = f.stops.iter().find(|x| x.0 == s) {
+                let abs = instant(d, st.1, &self.ctx.tz).ok()?.as_second();
+                sum += (t - abs).abs() as f64;
+                n += 1;
+            }
+        }
+        (n > 0).then(|| (n, sum / n as f64))
+    }
+
+    /// Ranked fixed-trip candidates for a rail vehicle: (trip, matched by time rather than by CTA's ID, score).
+    /// CTA's trip ID is only a hint. Its children are preferred when they fit the vehicle's predictions;
+    /// otherwise the best stop/time matches among all fixed trips of that date and route are offered.
+    fn candidates(
+        &self,
+        cta_cands: &[FixedTrip],
+        date: &str,
+        route: &str,
+        ups: &[StopTimeUpdate],
+        sticky: Option<&str>,
+    ) -> Vec<(FixedTrip, bool, f64)> {
+        const GOOD: f64 = 6.0 * 60.0;
+        const OK: f64 = 10.0 * 60.0;
+        let ev: Vec<&str> = ups.iter().filter_map(|u| u.stop_id.as_deref()).collect();
+        let mut out: Vec<(FixedTrip, bool, f64)> = vec![];
+        if let Some(f) = sticky.and_then(|s| self.ctx.fixed_by_id.get(s)) {
+            if let Some((_, m)) = self.fit(f, date, ups).filter(|x| x.1 <= OK) {
+                out.push((f.clone(), false, m - 300.0));
+            }
+        }
+        if let Some(c) = self
+            .choose(cta_cands, &ev, sticky)
+            .map(|i| &cta_cands[i])
+            .filter(|c| !out.iter().any(|o| o.0.trip_id == c.trip_id))
+        {
+            // No exact stop in common (e.g. CTA still predicts the old Loop platforms): trust the position.
+            let score = match self.fit(c, date, ups) {
+                Some((_, m)) if m <= GOOD => m - 120.0,
+                Some(_) => f64::MAX,
+                None => 480.0,
+            };
+            if score != f64::MAX {
+                out.push((c.clone(), false, score));
+            }
+        }
+        if let Some(all) = self
+            .ctx
+            .by_date_route
+            .get(&(date.to_string(), route.to_string()))
+        {
+            for f in all {
+                if let Some((_, m)) = self.fit(f, date, ups).filter(|x| x.1 <= OK) {
+                    if !out.iter().any(|o| o.0.trip_id == f.trip_id) {
+                        out.push((f.clone(), true, m));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.2.partial_cmp(&b.2)
+                .unwrap()
+                .then(a.0.trip_id.cmp(&b.0.trip_id))
+        });
+        out
+    }
+
     pub fn process(&mut self, mut rt: FeedMessage) -> FeedMessage {
-        // Phase 1: trip updates.
-        let mut decisions: Vec<(usize, String, i64)> = vec![]; // (entity idx, fixed trip id, deviation)
+        // Phase 1: trip updates. Gather ranked candidates per rail vehicle, then assign globally,
+        // best fit first, so that two vehicles never share a fixed trip.
+        struct Pending {
+            tm: TripMap,
+            date: String,
+            tid: String,
+            vid: Option<Vec<String>>,
+            cands: Vec<(FixedTrip, bool, f64)>,
+        }
+        let mut pending: HashMap<usize, Pending> = HashMap::new();
         let mut keep: Vec<bool> = vec![true; rt.entity.len()];
-        for (ei, e) in rt.entity.iter_mut().enumerate() {
-            let Some(tu) = e.trip_update.as_mut() else {
+        for (ei, e) in rt.entity.iter().enumerate() {
+            let Some(tu) = e.trip_update.as_ref() else {
                 continue;
             };
             let (tid, date) = (
                 tu.trip.trip_id.clone().unwrap_or_default(),
                 tu.trip.start_date.clone().unwrap_or_default(),
             );
-            let Some(tm) = self.lookup(&tid, &date).cloned() else {
+            let route = tu.trip.route_id.clone().unwrap_or_default();
+            let known = self.lookup(&tid, &date).cloned();
+            let relevant = self
+                .ctx
+                .by_date_route
+                .contains_key(&(date.clone(), route.clone()));
+            // A trip CTA sends that is scheduled that day and not replaced is left alone.
+            let scheduled_ok = self
+                .ctx
+                .rail_active
+                .get(&tid)
+                .is_some_and(|d| d.contains(&date));
+            if known.is_none() && (!relevant || scheduled_ok) {
                 self.stats.passthrough += 1;
                 continue;
-            };
-            let vid = tu.vehicle.as_ref().and_then(|v| v.id.clone());
+            }
+            let tm = known.unwrap_or_else(|| TripMap {
+                original_trip_id: tid.clone(),
+                route_id: route.clone(),
+                dates: vec![date.clone()],
+                original_stops: vec![],
+                fixed: vec![],
+            });
+            let vid = tu
+                .vehicle
+                .as_ref()
+                .map(vehicle_keys)
+                .filter(|k| !k.is_empty());
+            // Continuity by run number: the same run keeps its fixed trip even when CTA changes the
+            // trip ID or vehicle ID (for example at the Loop). It must still fit the predictions.
             let sticky = vid
                 .as_ref()
-                .and_then(|v| self.assign.get(v))
-                .filter(|a| a.0 == tid)
+                .and_then(|ks| ks.iter().find_map(|k| self.assign.get(k)))
                 .map(|a| a.1.clone());
-            let ev: Vec<&str> = tu
-                .stop_time_update
-                .iter()
-                .filter_map(|u| u.stop_id.as_deref())
-                .collect();
-            let Some(ci) = self.choose(&tm.fixed, &ev, sticky.as_deref()) else {
+            let cands = self.candidates(
+                &tm.fixed,
+                &date,
+                &route,
+                &tu.stop_time_update,
+                sticky.as_deref(),
+            );
+            pending.insert(
+                ei,
+                Pending {
+                    tm,
+                    date,
+                    tid,
+                    vid,
+                    cands,
+                },
+            );
+        }
+        let mut edges: Vec<(f64, usize, usize)> = vec![];
+        for (ei, p) in &pending {
+            for (ci, c) in p.cands.iter().enumerate() {
+                edges.push((c.2, *ei, ci));
+            }
+        }
+        edges.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap()
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        });
+        let (mut taken, mut chosen): (HashSet<String>, HashMap<usize, usize>) =
+            (HashSet::new(), HashMap::new());
+        for (_, ei, ci) in edges {
+            let id = &pending[&ei].cands[ci].0.trip_id;
+            if !chosen.contains_key(&ei) && !taken.contains(id) {
+                taken.insert(id.clone());
+                chosen.insert(ei, ci);
+            }
+        }
+        for (ei, p) in &pending {
+            let tu = rt.entity[*ei].trip_update.as_mut().unwrap();
+            let Some(&ci) = chosen.get(ei) else {
                 self.stats.dropped += 1;
-                keep[ei] = false;
+                keep[*ei] = false;
+                if let Some(ks) = &p.vid {
+                    ks.iter().for_each(|k| {
+                        self.assign.remove(k);
+                    });
+                }
                 continue;
             };
-            let f = &tm.fixed[ci];
-            let Some((ups, dev)) = self.rewrite(&tm, f, &date, &tu.stop_time_update) else {
+            let (f, by_time, _) = &p.cands[ci];
+            let Some((ups, _)) = self.rewrite(&p.tm, f, &p.date, &tu.stop_time_update) else {
                 self.stats.dropped += 1;
-                keep[ei] = false;
+                keep[*ei] = false;
                 continue;
             };
+            if *by_time {
+                self.stats.rematched_by_time += 1;
+            }
+            self.stats.matched += 1;
             if self.log_assignments {
-                tracing::info!(vehicle = ?vid, cta_trip = %tid, fixed_trip = %f.trip_id, "assigned");
+                tracing::info!(vehicle = ?p.vid, cta_trip = %p.tid, fixed_trip = %f.trip_id, by_time = *by_time, "assigned");
             }
             tu.stop_time_update = ups;
             tu.trip.trip_id = Some(f.trip_id.clone());
             tu.trip.start_time = Some(fmt_hms(f.stops[0].2));
             tu.trip.route_id = Some(f.route_id.clone());
             tu.trip.direction_id = f.direction_id;
-            if let Some(v) = vid {
-                self.assign.insert(v, (tid, f.trip_id.clone()));
-            }
-            decisions.push((ei, f.trip_id.clone(), dev));
-        }
-        // Two vehicles may not share a fixed trip: the better fit keeps it.
-        let mut best: HashMap<&str, (i64, usize)> = HashMap::new();
-        for (ei, fid, dev) in &decisions {
-            let b = best.entry(fid.as_str()).or_insert((*dev, *ei));
-            if *dev < b.0 {
-                *b = (*dev, *ei);
-            }
-        }
-        for (ei, fid, _) in &decisions {
-            if best[fid.as_str()].1 != *ei {
-                keep[*ei] = false;
-                self.stats.dropped += 1;
-                if let Some(v) = rt.entity[*ei]
-                    .trip_update
-                    .as_ref()
-                    .and_then(|t| t.vehicle.as_ref())
-                    .and_then(|v| v.id.clone())
-                {
-                    self.assign.remove(&v);
-                }
-            } else {
-                self.stats.matched += 1;
+            for k in p.vid.iter().flatten() {
+                self.assign
+                    .insert(k.clone(), (p.tid.clone(), f.trip_id.clone()));
             }
         }
         // Phase 2: vehicle positions.
@@ -197,21 +349,51 @@ impl RtFixer {
                 trip.trip_id.clone().unwrap_or_default(),
                 trip.start_date.clone().unwrap_or_default(),
             );
-            let Some(tm) = self.lookup(&tid, &date).cloned() else {
-                continue;
+            let vid = vp
+                .vehicle
+                .as_ref()
+                .map(vehicle_keys)
+                .filter(|k| !k.is_empty());
+            let tm = match self.lookup(&tid, &date).cloned() {
+                Some(tm) => tm,
+                None => {
+                    // CTA's trip is not one we replaced; use the vehicle's trip-update assignment if it has one.
+                    let Some((_, fid)) = vid
+                        .as_ref()
+                        .and_then(|ks| ks.iter().find_map(|k| self.assign.get(k)))
+                        .filter(|a| a.0 == tid)
+                    else {
+                        continue;
+                    };
+                    let Some(f) = self.ctx.fixed_by_id.get(fid).cloned() else {
+                        continue;
+                    };
+                    TripMap {
+                        original_trip_id: tid.clone(),
+                        route_id: f.route_id.clone(),
+                        dates: vec![date.clone()],
+                        original_stops: vec![],
+                        fixed: vec![f],
+                    }
+                }
             };
-            let vid = vp.vehicle.as_ref().and_then(|v| v.id.clone());
             let sticky = vid
                 .as_ref()
-                .and_then(|v| self.assign.get(v))
+                .and_then(|ks| ks.iter().find_map(|k| self.assign.get(k)))
                 .filter(|a| a.0 == tid)
                 .map(|a| a.1.clone());
             let ev: Vec<&str> = vp.stop_id.iter().map(String::as_str).collect();
-            let ci = self.choose(&tm.fixed, &ev, sticky.as_deref()).or_else(|| {
-                sticky
-                    .as_ref()
-                    .and_then(|s| tm.fixed.iter().position(|f| &f.trip_id == s))
-            });
+            // The vehicle's trip-update assignment wins: both feeds must agree on the vehicle's trip.
+            let mut tm = tm;
+            if let Some(f) = sticky.as_ref().and_then(|s| self.ctx.fixed_by_id.get(s)) {
+                if !tm.fixed.iter().any(|x| &x.trip_id == &f.trip_id) {
+                    tm.fixed.push(f.clone());
+                }
+            }
+            let ci = sticky
+                .as_ref()
+                .and_then(|s| tm.fixed.iter().position(|f| &f.trip_id == s))
+                .or_else(|| self.choose(&tm.fixed, &ev, None));
             match ci {
                 Some(ci) => {
                     let f = &tm.fixed[ci];
@@ -319,4 +501,17 @@ impl RtFixer {
         }
         Some((out, dev))
     }
+}
+
+/// Keys under which a train's assignment is remembered: its run number ("Green Line #018", which stays
+/// the same when CTA changes the vehicle ID) and its vehicle ID.
+fn vehicle_keys(v: &gtfs_realtime::VehicleDescriptor) -> Vec<String> {
+    let mut k = vec![];
+    if let Some(l) = v.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        k.push(format!("run:{l}"));
+    }
+    if let Some(id) = &v.id {
+        k.push(format!("id:{id}"));
+    }
+    k
 }

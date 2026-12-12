@@ -212,3 +212,93 @@ fn two_vehicles_never_share_a_fixed_trip() {
     assert_eq!(out.entity.len(), 1);
     assert_eq!(out.entity[0].id, "018"); // the closer fit keeps the trip
 }
+
+#[test]
+fn trip_ids_that_do_not_fit_are_rematched_by_stops_and_time() {
+    let mut f = fixer();
+    // CTA sends an ID that is not scheduled on this date (as it did with weekday IDs on a Saturday).
+    let out = f.process(msg(vec![
+        tu(
+            "weekday-trip",
+            "601",
+            &[("30214", secs(4, 58)), ("30057", secs(5, 11))],
+            "20261212",
+        ),
+        vp("weekday-trip", "601", "30214", "20261212"),
+    ]));
+    assert_eq!(trip_of(&out.entity[0]), "gsb1~S");
+    assert_eq!(
+        out.entity[1]
+            .vehicle
+            .as_ref()
+            .unwrap()
+            .trip
+            .as_ref()
+            .unwrap()
+            .trip_id
+            .as_deref(),
+        Some("gsb1~S")
+    );
+    // A manifest trip whose ID does not match where the vehicle is: Green 'NB' trip, vehicle already on the Lake Street side.
+    let out = f.process(msg(vec![tu(
+        "gnb1",
+        "005",
+        &[("30296", secs(4, 47)), ("30004", secs(5, 10))],
+        "20261212",
+    )]));
+    assert_eq!(trip_of(&out.entity[0]), "gsb1~N");
+}
+
+#[test]
+fn a_scheduled_unaffected_trip_is_never_rematched() {
+    let mut f = fixer();
+    let out = f.process(msg(vec![tu(
+        "gsb0",
+        "020",
+        &[("30214", secs(3, 47))],
+        "20261212",
+    )]));
+    assert_eq!(trip_of(&out.entity[0]), "gsb0");
+}
+
+#[test]
+fn a_run_keeps_its_fixed_trip_when_cta_changes_the_trip_and_vehicle_id() {
+    let mut f = fixer();
+    let mut a = tu("gsb1", "018", &[("30221", secs(4, 31))], "20261212");
+    a.trip_update
+        .as_mut()
+        .unwrap()
+        .vehicle
+        .as_mut()
+        .unwrap()
+        .label = Some("Green Line #018".into());
+    assert_eq!(trip_of(&f.process(msg(vec![a])).entity[0]), "gsb1~N");
+    // Past the Loop: CTA now reports an original NB trip under a new vehicle id, same run number.
+    let mut b = tu(
+        "gnb1",
+        "910",
+        &[("30222", secs(4, 45)), ("30296", secs(4, 47))],
+        "20261212",
+    );
+    b.trip_update
+        .as_mut()
+        .unwrap()
+        .vehicle
+        .as_mut()
+        .unwrap()
+        .label = Some("Green Line #018".into());
+    let out = f.process(msg(vec![b]));
+    assert_eq!(trip_of(&out.entity[0]), "gsb1~N");
+    assert_eq!(
+        out.entity[0]
+            .trip_update
+            .as_ref()
+            .unwrap()
+            .vehicle
+            .as_ref()
+            .unwrap()
+            .id
+            .as_deref(),
+        Some("910")
+    );
+}

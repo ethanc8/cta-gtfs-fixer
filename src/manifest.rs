@@ -38,6 +38,9 @@ pub struct FixManifest {
     pub trips: Vec<TripMap>,
     pub services: Vec<ServiceMap>,
     pub shuttle_trips: Vec<String>,
+    /// Every Green/Orange trip in the original feed -> the candidate dates (YYYYMMDD) on which its service runs.
+    #[serde(default)]
+    pub rail_active: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
