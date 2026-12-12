@@ -1,0 +1,48 @@
+name: Publish fixed CTA GTFS
+
+# Fixes the official CTA static GTFS and publishes it to the `latest` release, like the other
+# Catenary schedule fixers. Catenary ingests fixed.zip; `cta-gtfs-fixer serve` reads manifest.json
+# so realtime trip IDs match this exact schedule.
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Tests
+        run: cargo test --no-default-features --release
+
+      - name: Download CTA GTFS
+        run: curl -fsSL -o google_transit.zip https://www.transitchicago.com/downloads/sch_data/google_transit.zip
+
+      - name: Fix
+        # --lenient: a fix whose assumptions no longer hold is skipped instead of blocking the
+        # publish, so the feed stays fresh. The skip is in the printed report.
+        run: cargo run --release -- fix-gtfs --lenient --in google_transit.zip --out fixed.zip --manifest manifest.json
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title latest --notes "Fixed CTA GTFS, rebuilt automatically." 
+          gh release upload latest fixed.zip manifest.json --clobber

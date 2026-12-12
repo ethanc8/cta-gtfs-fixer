@@ -22,7 +22,7 @@ test-real = "cargo test --release --test real_feed -- --ignored --nocapture"
 lint = "cargo fmt --check && cargo clippy --all-targets -- -D warnings"
 fix = { cmd = "cargo run --release -- fix-gtfs --in data/google_transit.zip --out data/fixed.zip --manifest data/manifest.json", depends-on = ["fetch"] }
 check = "cargo run --release -- check --fixed data/fixed.zip --manifest data/manifest.json"
-serve = "cargo run --release -- serve --gtfs data/google_transit.zip"
+serve = "cargo run --release -- serve"
 
 [activation.env]
 CARGO_HOME = "$PIXI_PROJECT_ROOT/.cargo-home"

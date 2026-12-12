@@ -14,7 +14,7 @@ toml = "0.8"
 ron = { version = "0.8", optional = true }
 gtfs-realtime = "0.2.0"
 prost = "0.14"
-clap = { optional = true, version = "4", features = ["derive"] }
+clap = { optional = true, version = "4", features = ["derive", "env"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { optional = true, version = "0.3", features = ["env-filter"] }

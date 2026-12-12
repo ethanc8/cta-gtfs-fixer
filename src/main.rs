@@ -48,15 +48,24 @@ enum Cmd {
         #[arg(long)]
         manifest: PathBuf,
     },
-    /// Poll CTA RT (needs secrets/gtfs-rt-key.ron) and serve the fixed feeds over HTTP.
+    /// Poll CTA RT and serve it remapped onto the fixed schedule over HTTP.
     Serve {
+        /// Manifest of the fixed schedule. Default: the published release asset (see --manifest-url).
         #[arg(long)]
-        manifest: PathBuf,
+        manifest: Option<PathBuf>,
+        #[arg(long, default_value = cta_gtfs_fixer::serve::DEFAULT_MANIFEST_URL)]
+        manifest_url: String,
         #[arg(long, default_value = "0.0.0.0:8080")]
         bind: String,
+        /// CTA GTFS-RT API key (Catenary feed f-dp3-cta~official~rt).
+        #[arg(long, env = "CTA_RT_KEY", hide_env_values = true)]
+        key: Option<String>,
+        /// Train Tracker API key (Catenary feed f-dp3-cta~rt). Falls back to the public map endpoint.
+        #[arg(long, env = "CTA_TT_KEY", hide_env_values = true)]
+        tt_key: Option<String>,
+        /// Local development: Catenary-format key files used when --key / --tt-key are absent.
         #[arg(long, default_value = "secrets/gtfs-rt-key.ron")]
         key_file: PathBuf,
-        /// Official Train Tracker API key (falls back to the public map endpoint without it).
         #[arg(long, default_value = "secrets/traintracker-key.ron")]
         tt_key_file: PathBuf,
         #[arg(long, default_value_t = 15)]
@@ -141,15 +150,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Serve {
             manifest,
+            manifest_url,
             bind,
+            key,
+            tt_key,
             key_file,
             tt_key_file,
             poll_secs,
         } => {
-            let ctx = RtContext::from_manifest(&serde_json::from_slice::<Manifest>(
-                &std::fs::read(manifest)?,
-            )?);
-            cta_gtfs_fixer::serve::run(ctx, &bind, &key_file, &tt_key_file, poll_secs).await?;
+            let key = match key {
+                Some(k) => k,
+                None => cta_gtfs_fixer::serve::read_key(&key_file)
+                    .map_err(|e| format!("no --key / CTA_RT_KEY and key file unusable: {e}"))?,
+            };
+            let tt_key = tt_key.or_else(|| cta_gtfs_fixer::serve::read_key(&tt_key_file).ok());
+            let source = match manifest {
+                Some(m) => cta_gtfs_fixer::serve::ManifestSource::File(m),
+                None => cta_gtfs_fixer::serve::ManifestSource::Url(manifest_url),
+            };
+            cta_gtfs_fixer::serve::run(source, &bind, key, tt_key, poll_secs).await?;
         }
     }
     Ok(())
