@@ -65,10 +65,14 @@ connection_margin_minutes = 2   # Orange Library->Halsted bus arrives this long 
 id = "SHUTTLE-ORG-LIB"
 name = "Harold Washington Library (Orange Shuttle Bus)"
 parent = "40850"
+lat = "41.87770"
+lon = "-87.62921"
 [shuttle.stops.g_library]
 id = "SHUTTLE-G-LIB"
 name = "Harold Washington Library (Green Shuttle Bus)"
 parent = "40850"
+lat = "41.87696"
+lon = "-87.62797"
 [shuttle.stops.roosevelt]
 id = "SHUTTLE-41400"
 name = "Roosevelt (Shuttle Bus)"
@@ -89,7 +93,7 @@ parent = "41120"
 # Stops are listed Library-end first. offsets = minutes from the first stop (edit when real run times are known).
 [shuttle.orange]
 route_id = "OrgShuttle"
-short_name = "Org Shuttle"
+short_name = "Orange Shuttle"
 long_name = "Orange Line Shuttle Bus"
 color = "F9461C"
 text_color = "FFFFFF"
@@ -97,7 +101,7 @@ stops = ["org_library", "roosevelt", "halsted"]
 offsets = [0.0, 4.0, 15.0]
 [shuttle.green]
 route_id = "GShuttle"
-short_name = "G Shuttle"
+short_name = "Green Shuttle"
 long_name = "Green Line Shuttle Bus"
 color = "009B3A"
 text_color = "FFFFFF"
