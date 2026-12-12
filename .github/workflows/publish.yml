@@ -8,7 +8,7 @@ on:
   schedule:
     - cron: "17 */4 * * *"
   push:
-    branches: [main]
+    branches: [trunk]
   workflow_dispatch:
 
 permissions:
@@ -25,24 +25,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
+      # The pixi environment (rust, protobuf, compilers, curl) is the same one used locally.
+      - uses: prefix-dev/setup-pixi@v0.9.0
+        with:
+          cache: true
 
       - name: Tests
-        run: cargo test --no-default-features --release
+        run: pixi run test
 
-      - name: Download CTA GTFS
-        run: curl -fsSL -o google_transit.zip https://www.transitchicago.com/downloads/sch_data/google_transit.zip
-
-      - name: Fix
-        # --lenient: a fix whose assumptions no longer hold is skipped instead of blocking the
-        # publish, so the feed stays fresh. The skip is in the printed report.
-        run: cargo run --release -- fix-gtfs --lenient --in google_transit.zip --out fixed.zip --manifest manifest.json
+      - name: Fix CTA GTFS
+        # Downloads the official zip, then writes data/fixed.zip and data/manifest.json.
+        run: pixi run fix-ci
 
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view latest >/dev/null 2>&1 || gh release create latest --title latest --notes "Fixed CTA GTFS, rebuilt automatically." 
-          gh release upload latest fixed.zip manifest.json --clobber
+          gh release upload latest data/fixed.zip data/manifest.json --clobber

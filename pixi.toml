@@ -21,6 +21,9 @@ test = "cargo test"
 test-real = "cargo test --release --test real_feed -- --ignored --nocapture"
 lint = "cargo fmt --check && cargo clippy --all-targets -- -D warnings"
 fix = { cmd = "cargo run --release -- fix-gtfs --in data/google_transit.zip --out data/fixed.zip --manifest data/manifest.json", depends-on = ["fetch"] }
+# CI: same as `fix` but lenient, so a fix whose assumptions no longer hold is skipped and the
+# fresh feed still publishes (the skip shows in the printed report).
+fix-ci = { cmd = "cargo run --release -- fix-gtfs --lenient --in data/google_transit.zip --out data/fixed.zip --manifest data/manifest.json", depends-on = ["fetch"] }
 check = "cargo run --release -- check --fixed data/fixed.zip --manifest data/manifest.json"
 serve = "cargo run --release -- serve"
 
